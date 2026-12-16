@@ -29,7 +29,7 @@
 - **Drag to move**: Drag any window onto an indicator symbol to move it to that virtual desktop and automatically switch to it. Can be configured to require holding **Alt** or **Ctrl** (or disabled entirely).
 - **Tray icon shows desktop number**: The tray icon displays the current desktop number — switchable back to the default icon, with customizable number color.
 - **Cursor focus**: On multi-monitor setups, moving the mouse cursor between monitors automatically focuses the top window on the target monitor.
-- **Extremely lightweight**: Executable ~150KB, memory footprint ~2MB, zero dependencies, runs silently in the background.
+- **Extremely lightweight**: single x86 executable ~460 KB (static MinGW build), memory footprint ~2MB, zero external dependencies, runs silently in the background.
 
 ## 📦 Installation
 
