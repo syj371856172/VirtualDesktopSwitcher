@@ -53,6 +53,10 @@ LRESULT CALLBACK Application::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LP
         pApp->OnDesktopSwitch(wParam);
         return 0;
 
+    case WM_RDP_HOOK_HINT:
+        pApp->m_switcher->OnRdpHookHint();
+        return 0;
+
     case WM_TOGGLE_PIN_ALL_DESKTOPS:
         if (HWND fore = GetForegroundWindow()) {
             if (pApp->m_switcher->IsWindowPinned(fore)) {
@@ -64,6 +68,11 @@ LRESULT CALLBACK Application::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LP
         return 0;
 
     case WM_TIMER:
+        if (wParam == kTimerRdpRehook) {
+            KillTimer(hwnd, kTimerRdpRehook);
+            pApp->m_switcher->OnRdpDelayedRehook();
+            return 0;
+        }
         if (wParam == kDragDropDelay) {
             DesktopIndicator *indicator = pApp->m_pOverlay.get();
             if (indicator != nullptr) {
@@ -149,6 +158,7 @@ void Application::OnDesktopSwitch(WPARAM wParam) {
 }
 
 void Application::OnTimerTick() {
+    if (m_switcher) { m_switcher->OnRdpPeriodicGuard(); }
     SyncDesktopState();
 }
 
@@ -203,6 +213,7 @@ void Application::OnDestroy(HWND hwnd) {
     KillTimer(hwnd, kTimerDesktopSync);
     KillTimer(hwnd, kTimerUpdatePoll);
     KillTimer(hwnd, kDragDropDelay);
+    KillTimer(hwnd, kTimerRdpRehook);
     PostQuitMessage(0);
 }
 

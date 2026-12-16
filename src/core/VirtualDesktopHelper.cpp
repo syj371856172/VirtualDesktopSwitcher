@@ -22,10 +22,66 @@ const IID   IID_IApplicationViewCollection_1809        = {.Data1 = 0x2C08ADF0, .
 const IID   IID_IApplicationViewCollection_1903        = {.Data1 = 0x1841C6D7, .Data2 = 0x4F9D, .Data3 = 0x42C0, .Data4 = {0xAF, 0x41, 0x87, 0x47, 0x53, 0x8F, 0x10, 0xE5}};
 const IID   IID_IVirtualDesktopManager                 = {.Data1 = 0xa5cd92ff, .Data2 = 0x29be, .Data3 = 0x454c, .Data4 = {0x8d, 0x04, 0xd8, 0x28, 0x79, 0xfb, 0x3f, 0x1b}};
 const IID   IID_IVirtualDesktopManagerInternal_Win11   = {.Data1 = 0x53F5CA0B, .Data2 = 0x158F, .Data3 = 0x4124, .Data4 = {0x90, 0x0C, 0x05, 0x71, 0x58, 0x06, 0x0B, 0x27}};
+const IID   IID_IVirtualDesktopManagerInternal_22H2    = {.Data1 = 0xB2F925B9, .Data2 = 0x5A0F, .Data3 = 0x4D2E, .Data4 = {0x9F, 0x4D, 0x2B, 0x15, 0x07, 0x59, 0x3C, 0x10}};
 const IID   IID_IVirtualDesktopManagerInternal_Service = {.Data1 = 0xC5E0CDCA, .Data2 = 0x7B6E, .Data3 = 0x41B2, .Data4 = {0x9F, 0xC4, 0xD9, 0x39, 0x75, 0xCC, 0x46, 0x7B}};
 const IID   IID_IVirtualDesktopManagerInternal_Win10   = {.Data1 = 0xF31574D6, .Data2 = 0xB682, .Data3 = 0x4CDC, .Data4 = {0xBD, 0x56, 0x18, 0x27, 0x86, 0x0A, 0xBE, 0xC6}};
+const IID   IID_IVirtualDesktop_Win11Modern            = {.Data1 = 0x536D3495, .Data2 = 0xB208, .Data3 = 0x4CC9, .Data4 = {0xAE, 0x26, 0xDE, 0x81, 0x11, 0x27, 0x5B, 0xF8}};
 const IID   IID_IVirtualDesktop_Win10                  = {.Data1 = 0xFF72FFDD, .Data2 = 0xBE7E, .Data3 = 0x43FC, .Data4 = {0x9C, 0x03, 0xAD, 0x81, 0x68, 0x1E, 0x88, 0xE4}};
+
+UINT GetWindowsBuildNumber() {
+    struct OsVersionInfoW {
+        DWORD dwOSVersionInfoSize;
+        DWORD dwMajorVersion;
+        DWORD dwMinorVersion;
+        DWORD dwBuildNumber;
+        DWORD dwPlatformId;
+        WCHAR szCSDVersion[128];
+    };
+    using RtlGetVersionFn = LONG(WINAPI *)(OsVersionInfoW *);
+    HMODULE ntdll         = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll == nullptr) { return 0; }
+    auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (fn == nullptr) { return 0; }
+    OsVersionInfoW info{};
+    info.dwOSVersionInfoSize = sizeof(info);
+    return fn(&info) == 0 ? info.dwBuildNumber : 0;
+}
+
+bool IsWin11_22H2To23H2Build(UINT build) {
+    return build >= 22621 && build < 26100;
+}
 } // namespace
+
+bool VirtualDesktopHelper::HasDesktopManager() const {
+    return m_virtualDesktopManagerInternal != nullptr || m_virtualDesktopManagerInternal22H2 != nullptr;
+}
+
+bool VirtualDesktopHelper::GetCurrentDesktop(Microsoft::WRL::ComPtr<IVirtualDesktop> &desktop) const {
+    if (m_profile == VdProfile::Win11_22H2) {
+        if (m_virtualDesktopManagerInternal22H2 == nullptr) { return false; }
+        return SUCCEEDED(m_virtualDesktopManagerInternal22H2->GetCurrentDesktop(nullptr, desktop.GetAddressOf())) && desktop != nullptr;
+    }
+    if (m_virtualDesktopManagerInternal == nullptr) { return false; }
+    return SUCCEEDED(m_virtualDesktopManagerInternal->GetCurrentDesktop(desktop.GetAddressOf())) && desktop != nullptr;
+}
+
+HRESULT VirtualDesktopHelper::SwitchDesktop(IVirtualDesktop *desktop) const {
+    if (m_profile == VdProfile::Win11_22H2) {
+        if (m_virtualDesktopManagerInternal22H2 == nullptr) { return E_FAIL; }
+        return m_virtualDesktopManagerInternal22H2->SwitchDesktop(nullptr, desktop);
+    }
+    if (m_virtualDesktopManagerInternal == nullptr) { return E_FAIL; }
+    return m_virtualDesktopManagerInternal->SwitchDesktop(desktop);
+}
+
+HRESULT VirtualDesktopHelper::MoveViewToDesktop(IUnknown *view, IUnknown *desktop) const {
+    if (m_profile == VdProfile::Win11_22H2) {
+        if (m_virtualDesktopManagerInternal22H2 == nullptr) { return E_FAIL; }
+        return m_virtualDesktopManagerInternal22H2->MoveViewToDesktop(view, desktop);
+    }
+    if (m_virtualDesktopManagerInternal == nullptr) { return E_FAIL; }
+    return m_virtualDesktopManagerInternal->MoveViewToDesktop(view, desktop);
+}
 
 bool VirtualDesktopHelper::InitCOMServices() {
     Microsoft::WRL::ComPtr<IUnknown> immersiveShell;
@@ -52,7 +108,9 @@ VirtualDesktopHelper::VirtualDesktopHelper() : m_comInitResult(CoInitialize(null
 }
 
 void VirtualDesktopHelper::Refresh() {
+    m_profile                       = VdProfile::Classic;
     m_virtualDesktopManagerInternal = nullptr;
+    m_virtualDesktopManagerInternal22H2 = nullptr;
     m_virtualDesktopManager         = nullptr;
     m_viewCollection                = nullptr;
     m_pinnedApps                    = nullptr;
@@ -66,8 +124,14 @@ VirtualDesktopHelper::~VirtualDesktopHelper() {
 }
 
 bool VirtualDesktopHelper::GetDesktopArray(Microsoft::WRL::ComPtr<IObjectArray> &desktops, UINT &count) const {
-    if (m_virtualDesktopManagerInternal == nullptr) { return false; }
-    if (FAILED(m_virtualDesktopManagerInternal->GetDesktops(&desktops))) { return false; }
+    if (m_profile == VdProfile::Win11_22H2) {
+        if (m_virtualDesktopManagerInternal22H2 == nullptr) { return false; }
+        if (FAILED(m_virtualDesktopManagerInternal22H2->GetDesktops(nullptr, desktops.GetAddressOf()))) { return false; }
+    } else {
+        if (m_virtualDesktopManagerInternal == nullptr) { return false; }
+        if (FAILED(m_virtualDesktopManagerInternal->GetDesktops(desktops.GetAddressOf()))) { return false; }
+    }
+    if (desktops == nullptr) { return false; }
     return SUCCEEDED(desktops->GetCount(&count));
 }
 
@@ -95,27 +159,56 @@ bool VirtualDesktopHelper::InitServiceProvider(Microsoft::WRL::ComPtr<IUnknown> 
 
 bool VirtualDesktopHelper::InitDesktopManagerInternal(Microsoft::WRL::ComPtr<IServiceProvider> &sp,
                                                       Microsoft::WRL::ComPtr<IUnknown>         &shell) {
-    HRESULT hr = 0;
+    HRESULT hr        = 0;
+    const UINT build  = GetWindowsBuildNumber();
+    const bool modern = IsWin11_22H2To23H2Build(build);
+
+    // Windows 11 22H2/23H2 (22621-22631)：B2F925B9 接口，vtable 经过偏移且方法带额外保留参数
+    if (modern) {
+        hr = sp->QueryService(IID_IVirtualDesktopManagerInternal_Service,
+                              IID_IVirtualDesktopManagerInternal_22H2,
+                              ComPtrAsVoid(m_virtualDesktopManagerInternal22H2));
+        if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal22H2 != nullptr) {
+            m_profile           = VdProfile::Win11_22H2;
+            m_iidVirtualDesktop = IID_IVirtualDesktop_Win11Modern;
+            Log(L"[INFO] IVirtualDesktopManagerInternal22H2 created (Win11 22H2/23H2, build " + std::to_wstring(build) + L")");
+            return true;
+        }
+        Log(L"[WARN] QueryService(IVirtualDesktopManagerInternal22H2) failed for build " + std::to_wstring(build));
+    }
+
     struct VdiCombo {
         const IID *service;
         const IID *iid;
-        bool       win10;
+        VdProfile  profile;
     };
     const std::array<VdiCombo, 6> vdiCombos = {
         {
-            {.service = &IID_IVirtualDesktopManagerInternal_Service, .iid = &IID_IVirtualDesktopManagerInternal_Win10, .win10 = true},
-            {.service = &IID_IVirtualDesktopManagerInternal_Service, .iid = &IID_IVirtualDesktopManagerInternal_Win11, .win10 = false},
-            {.service = &IID_IVirtualDesktopManagerInternal_Service, .iid = &IID_IVirtualDesktopManagerInternal_Service, .win10 = false},
-            {.service = &CLSID_VirtualDesktopManager, .iid = &IID_IVirtualDesktopManagerInternal_Win10, .win10 = true},
-            {.service = &IID_IVirtualDesktopManagerInternal_Win10, .iid = &IID_IVirtualDesktopManagerInternal_Win10, .win10 = true},
-            {.service = &CLSID_VirtualDesktopManager, .iid = &IID_IVirtualDesktopManagerInternal_Win11, .win10 = false},
+            {.service = &IID_IVirtualDesktopManagerInternal_Service, .iid = &IID_IVirtualDesktopManagerInternal_Win10, .profile = VdProfile::Win10},
+            {.service = &IID_IVirtualDesktopManagerInternal_Service, .iid = &IID_IVirtualDesktopManagerInternal_Win11, .profile = VdProfile::Classic},
+            {.service = &IID_IVirtualDesktopManagerInternal_Service, .iid = &IID_IVirtualDesktopManagerInternal_Service, .profile = VdProfile::Classic},
+            {.service = &CLSID_VirtualDesktopManager, .iid = &IID_IVirtualDesktopManagerInternal_Win10, .profile = VdProfile::Win10},
+            {.service = &IID_IVirtualDesktopManagerInternal_Win10, .iid = &IID_IVirtualDesktopManagerInternal_Win10, .profile = VdProfile::Win10},
+            {.service = &CLSID_VirtualDesktopManager, .iid = &IID_IVirtualDesktopManagerInternal_Win11, .profile = VdProfile::Classic},
         },
     };
     for (const auto &c : vdiCombos) {
         hr = sp->QueryService(*c.service, *c.iid, ComPtrAsVoid(m_virtualDesktopManagerInternal));
         if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal != nullptr) {
-            m_iidVirtualDesktop = c.win10 ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
+            m_profile           = c.profile;
+            m_iidVirtualDesktop = c.profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
             Log(L"[INFO] IVirtualDesktopManagerInternal created (QueryService)");
+            return true;
+        }
+    }
+
+    if (modern) {
+        hr = shell->QueryInterface(IID_IVirtualDesktopManagerInternal_22H2,
+                                   ComPtrAsVoid(m_virtualDesktopManagerInternal22H2));
+        if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal22H2 != nullptr) {
+            m_profile           = VdProfile::Win11_22H2;
+            m_iidVirtualDesktop = IID_IVirtualDesktop_Win11Modern;
+            Log(L"[INFO] IVirtualDesktopManagerInternal22H2 created (QI from immersiveShell)");
             return true;
         }
     }
@@ -125,7 +218,8 @@ bool VirtualDesktopHelper::InitDesktopManagerInternal(Microsoft::WRL::ComPtr<ISe
         for (const auto &iid : qiIIDs) {
             hr = shell->QueryInterface(*iid, ComPtrAsVoid(m_virtualDesktopManagerInternal));
             if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal != nullptr) {
-                m_iidVirtualDesktop = (iid == &IID_IVirtualDesktopManagerInternal_Win10) ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
+                m_profile           = (iid == &IID_IVirtualDesktopManagerInternal_Win10) ? VdProfile::Win10 : VdProfile::Classic;
+                m_iidVirtualDesktop = m_profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
                 Log(L"[INFO] IVirtualDesktopManagerInternal created (QI from immersiveShell)");
                 return true;
             }
@@ -137,11 +231,22 @@ bool VirtualDesktopHelper::InitDesktopManagerInternal(Microsoft::WRL::ComPtr<ISe
         hr = CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
                               IID_IUnknown, ComPtrAsVoid(vdMgr));
         if (SUCCEEDED(hr)) {
+            if (modern) {
+                hr = vdMgr->QueryInterface(IID_IVirtualDesktopManagerInternal_22H2,
+                                           ComPtrAsVoid(m_virtualDesktopManagerInternal22H2));
+                if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal22H2 != nullptr) {
+                    m_profile           = VdProfile::Win11_22H2;
+                    m_iidVirtualDesktop = IID_IVirtualDesktop_Win11Modern;
+                    Log(L"[INFO] IVirtualDesktopManagerInternal22H2 created (QI from vdMgr)");
+                    return true;
+                }
+            }
             const std::array<const IID *, 2> qiIIDs = {&IID_IVirtualDesktopManagerInternal_Win10, &IID_IVirtualDesktopManagerInternal_Win11};
             for (const auto &iid : qiIIDs) {
                 hr = vdMgr->QueryInterface(*iid, ComPtrAsVoid(m_virtualDesktopManagerInternal));
                 if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal != nullptr) {
-                    m_iidVirtualDesktop = (iid == &IID_IVirtualDesktopManagerInternal_Win10) ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
+                    m_profile           = (iid == &IID_IVirtualDesktopManagerInternal_Win10) ? VdProfile::Win10 : VdProfile::Classic;
+                    m_iidVirtualDesktop = m_profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
                     Log(L"[INFO] IVirtualDesktopManagerInternal created (QI from vdMgr)");
                     return true;
                 }
@@ -155,10 +260,18 @@ bool VirtualDesktopHelper::InitDesktopManagerInternal(Microsoft::WRL::ComPtr<ISe
 
 void VirtualDesktopHelper::VerifyDesktopIID() {
     Microsoft::WRL::ComPtr<IVirtualDesktop> testDesktop;
-    if (SUCCEEDED(m_virtualDesktopManagerInternal->GetCurrentDesktop(&testDesktop))) {
+    if (GetCurrentDesktop(testDesktop)) {
         Microsoft::WRL::ComPtr<IUnknown> testQI;
         if (FAILED(testDesktop->QueryInterface(m_iidVirtualDesktop, ComPtrAsVoid(testQI)))) {
-            m_iidVirtualDesktop = (IsEqualGUID(m_iidVirtualDesktop, IID_IVirtualDesktop_Win10) != 0) ? __uuidof(IVirtualDesktop) : IID_IVirtualDesktop_Win10;
+            const std::array<IID, 3> candidates = {IID_IVirtualDesktop_Win11Modern, __uuidof(IVirtualDesktop), IID_IVirtualDesktop_Win10};
+            for (const auto &candidate : candidates) {
+                if (IsEqualGUID(candidate, m_iidVirtualDesktop) != 0) { continue; }
+                if (SUCCEEDED(testDesktop->QueryInterface(candidate, ComPtrAsVoid(testQI)))) {
+                    m_iidVirtualDesktop = candidate;
+                    Log(L"[INFO] IVirtualDesktop IID fallback applied");
+                    break;
+                }
+            }
         }
     }
 }
@@ -264,10 +377,10 @@ int VirtualDesktopHelper::GetDesktopCount() const {
 }
 
 int VirtualDesktopHelper::GetCurrentDesktopIndex() const {
-    if (m_virtualDesktopManagerInternal == nullptr) { return -1; }
+    if (!HasDesktopManager()) { return -1; }
 
     Microsoft::WRL::ComPtr<IVirtualDesktop> currentDesktop;
-    if (FAILED(m_virtualDesktopManagerInternal->GetCurrentDesktop(&currentDesktop))) { return -1; }
+    if (!GetCurrentDesktop(currentDesktop)) { return -1; }
 
     Microsoft::WRL::ComPtr<IObjectArray> desktops;
     UINT                                 count = 0;
@@ -289,11 +402,11 @@ int VirtualDesktopHelper::GetCurrentDesktopIndex() const {
 }
 
 std::wstring VirtualDesktopHelper::GetCurrentDesktopName() const {
-    if (m_virtualDesktopManagerInternal == nullptr) { return {}; }
+    if (!HasDesktopManager()) { return {}; }
 
     // 当前桌面 GUID（GetID 各版本稳定）
     Microsoft::WRL::ComPtr<IVirtualDesktop> current;
-    if (FAILED(m_virtualDesktopManagerInternal->GetCurrentDesktop(&current)) || current == nullptr) { return {}; }
+    if (!GetCurrentDesktop(current)) { return {}; }
     GUID id{};
     if (FAILED(current->GetID(&id))) { return {}; }
 
@@ -323,11 +436,11 @@ void VirtualDesktopHelper::SwitchToDesktop(int index) const {
         return;
     }
 
-    m_virtualDesktopManagerInternal->SwitchDesktop(targetDesktop.Get());
+    SwitchDesktop(targetDesktop.Get());
 }
 
 void VirtualDesktopHelper::MoveWindowToDesktop(HWND hwnd, int targetIndex) const {
-    if (m_virtualDesktopManagerInternal == nullptr || m_viewCollection == nullptr || hwnd == nullptr) {
+    if (!HasDesktopManager() || m_viewCollection == nullptr || hwnd == nullptr) {
         return;
     }
 
@@ -361,13 +474,13 @@ void VirtualDesktopHelper::MoveWindowToDesktop(HWND hwnd, int targetIndex) const
         return;
     }
 
-    hr = m_virtualDesktopManagerInternal->MoveViewToDesktop(view.Get(), targetDesktop.Get());
+    hr = MoveViewToDesktop(view.Get(), targetDesktop.Get());
     Log(L"[INFO] MoveWindowToDesktop: " + title + L" -> desktop "
         + std::to_wstring(targetIndex));
 }
 
 bool VirtualDesktopHelper::IsWindowOnCurrentDesktop(HWND hwnd) const {
-    if ((m_virtualDesktopManagerInternal == nullptr) || hwnd == nullptr) {
+    if (!HasDesktopManager() || hwnd == nullptr) {
         return false;
     }
     return CheckViaViewCollection(hwnd) || CheckViaDesktopManager(hwnd);
@@ -384,7 +497,7 @@ bool VirtualDesktopHelper::CheckViaViewCollection(HWND hwnd) const {
     }
 
     Microsoft::WRL::ComPtr<IVirtualDesktop> currentDesktop;
-    if (FAILED(m_virtualDesktopManagerInternal->GetCurrentDesktop(&currentDesktop)) || (currentDesktop == nullptr)) {
+    if (!GetCurrentDesktop(currentDesktop)) {
         return false;
     }
 
@@ -408,7 +521,7 @@ bool VirtualDesktopHelper::CheckViaDesktopManager(HWND hwnd) const {
     }
 
     Microsoft::WRL::ComPtr<IVirtualDesktop> currentDesktop;
-    if (FAILED(m_virtualDesktopManagerInternal->GetCurrentDesktop(&currentDesktop)) || (currentDesktop == nullptr)) {
+    if (!GetCurrentDesktop(currentDesktop)) {
         return false;
     }
 

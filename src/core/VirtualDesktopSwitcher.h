@@ -9,6 +9,8 @@
 
 constexpr UINT WM_SWITCH_DESKTOP          = WM_USER + 1;
 constexpr UINT WM_TOGGLE_PIN_ALL_DESKTOPS = WM_USER + 20;
+constexpr UINT WM_RDP_HOOK_HINT           = WM_USER + 21;
+constexpr UINT_PTR kTimerRdpRehook        = 5;
 
 enum class ModMask : uint8_t {
     None  = 0,
@@ -41,6 +43,9 @@ public:
     bool InstallHook(HWND hwnd);
     void UninstallHook();
     bool ReinstallHook();
+    void OnRdpDelayedRehook();
+    void OnRdpPeriodicGuard();
+    void OnRdpHookHint();
     void SwitchToDesktop(int index);
     void MoveWindowToDesktop(HWND hwnd, int targetIndex);
     void PinWindow(HWND hwnd) const;
@@ -64,9 +69,15 @@ public:
 
 private:
     std::unique_ptr<class VirtualDesktopHelper> m_pVDeskHelper;
-    HHOOK                                       m_hHook           = nullptr;
-    HWND                                        m_hwnd            = nullptr;
-    int                                         m_previousDesktop = -1;
+    HHOOK                                       m_hHook              = nullptr;
+    HWINEVENTHOOK                               m_hForegroundHook    = nullptr;
+    HWND                                        m_hwnd               = nullptr;
+    int                                         m_previousDesktop    = -1;
+    bool                                        m_rdpHintPending     = false;
+
+    bool InstallKeyboardHook();
+    void UninstallKeyboardHook();
+    void OnForegroundChanged(HWND hwnd);
 
     static VirtualDesktopSwitcher           *s_active;
     static ModMask                           s_modMask;
@@ -74,5 +85,8 @@ private:
     static uint8_t                           s_pinAllDesktopsKey;
     static std::array<uint8_t, kMaxDesktops> s_desktopKeys;
 
-    static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
+    static bool                 IsRdpClientWindow(HWND hwnd);
+    static LRESULT CALLBACK     LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
+    static void CALLBACK        ForegroundEventProc(HWINEVENTHOOK hWinEventHook, DWORD event, HWND hwnd,
+                                                    LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime);
 };

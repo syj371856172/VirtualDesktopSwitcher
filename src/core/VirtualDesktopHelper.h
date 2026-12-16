@@ -15,7 +15,7 @@ public:
     virtual HRESULT STDMETHODCALLTYPE GetID(GUID * pGuid)                               = 0;
 };
 
-// IVirtualDesktopManagerInternal接口定义
+// IVirtualDesktopManagerInternal接口定义（Windows 11 24H2+ / classic）
 MIDL_INTERFACE("53F5CA0B-158F-4124-900C-057158060B27")
 IVirtualDesktopManagerInternal : public IUnknown { // NOLINT(cppcoreguidelines-virtual-class-destructor)
 public:
@@ -26,6 +26,23 @@ public:
     virtual HRESULT STDMETHODCALLTYPE GetDesktops(IObjectArray * *ppDesktops)                                                             = 0;
     virtual HRESULT STDMETHODCALLTYPE GetAdjacentDesktop(IVirtualDesktop * pDesktopReference, int direction, IVirtualDesktop **ppDesktop) = 0;
     virtual HRESULT STDMETHODCALLTYPE SwitchDesktop(IVirtualDesktop * pDesktop)                                                           = 0;
+};
+
+// IVirtualDesktopManagerInternal接口定义（Windows 11 22H2 / 23H2, build 22621-22631）
+// 相对 classic 布局：GetCurrentDesktop 仍在 slot 6，但多一个保留参数；
+// slot 7 新增了一个方法，导致 GetDesktops=8、GetAdjacentDesktop=9、SwitchDesktop=10；
+// GetDesktops/SwitchDesktop 同样多一个保留参数（传 nullptr）。
+MIDL_INTERFACE("B2F925B9-5A0F-4D2E-9F4D-2B1507593C10")
+IVirtualDesktopManagerInternal22H2 : public IUnknown { // NOLINT(cppcoreguidelines-virtual-class-destructor)
+public:
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot3()                                                                   = 0;
+    virtual HRESULT STDMETHODCALLTYPE MoveViewToDesktop(IUnknown * pView, IUnknown * pDesktop)                           = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot5()                                                                   = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetCurrentDesktop(void * reserved, IVirtualDesktop **ppDesktop)                    = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot7()                                                                   = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDesktops(void * reserved, IObjectArray **ppDesktops)                           = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot9()                                                                   = 0;
+    virtual HRESULT STDMETHODCALLTYPE SwitchDesktop(void * reserved, IVirtualDesktop *pDesktop)                         = 0;
 };
 
 // IVirtualDesktopManager接口定义（标准Windows API）
@@ -112,11 +129,21 @@ public:
     [[nodiscard]] bool                           IsWindowPinned(HWND hwnd) const;
 
 private:
+    enum class VdProfile {
+        Classic,
+        Win10,
+        Win11_22H2,
+    };
+
     bool InitCOMServices();
+    [[nodiscard]] bool HasDesktopManager() const;
 
     [[nodiscard]] bool CheckViaViewCollection(HWND hwnd) const;
     [[nodiscard]] bool CheckViaDesktopManager(HWND hwnd) const;
     [[nodiscard]] bool GetDesktopArray(Microsoft::WRL::ComPtr<IObjectArray> &desktops, UINT &count) const;
+    [[nodiscard]] bool GetCurrentDesktop(Microsoft::WRL::ComPtr<IVirtualDesktop> &desktop) const;
+    [[nodiscard]] HRESULT SwitchDesktop(IVirtualDesktop *desktop) const;
+    [[nodiscard]] HRESULT MoveViewToDesktop(IUnknown *view, IUnknown *desktop) const;
 
     static bool InitImmersiveShell(Microsoft::WRL::ComPtr<IUnknown> &shell);
     static bool InitServiceProvider(Microsoft::WRL::ComPtr<IUnknown> &shell, Microsoft::WRL::ComPtr<IServiceProvider> &sp);
@@ -127,11 +154,13 @@ private:
     void        InitPinnedApps(Microsoft::WRL::ComPtr<IServiceProvider> &sp);
 
     // --- Member Variables ---
-    HRESULT                                                m_comInitResult = E_FAIL;
-    Microsoft::WRL::ComPtr<IVirtualDesktopManagerInternal> m_virtualDesktopManagerInternal;
-    Microsoft::WRL::ComPtr<IVirtualDesktopManager>         m_virtualDesktopManager;
-    Microsoft::WRL::ComPtr<IApplicationViewCollection>     m_viewCollection;
-    Microsoft::WRL::ComPtr<IVirtualDesktopPinnedApps>      m_pinnedApps;
-    bool                                                   m_pinByApp          = false;
-    IID                                                    m_iidVirtualDesktop = __uuidof(IVirtualDesktop);
+    HRESULT                                                         m_comInitResult = E_FAIL;
+    VdProfile                                                       m_profile       = VdProfile::Classic;
+    Microsoft::WRL::ComPtr<IVirtualDesktopManagerInternal>          m_virtualDesktopManagerInternal;
+    Microsoft::WRL::ComPtr<IVirtualDesktopManagerInternal22H2>      m_virtualDesktopManagerInternal22H2;
+    Microsoft::WRL::ComPtr<IVirtualDesktopManager>                  m_virtualDesktopManager;
+    Microsoft::WRL::ComPtr<IApplicationViewCollection>              m_viewCollection;
+    Microsoft::WRL::ComPtr<IVirtualDesktopPinnedApps>               m_pinnedApps;
+    bool                                                            m_pinByApp          = false;
+    IID                                                             m_iidVirtualDesktop = __uuidof(IVirtualDesktop);
 };

@@ -2,6 +2,7 @@
 
 #include <dwmapi.h>
 
+#include <cwchar>
 #include <string>
 
 #include "core/VirtualDesktopHelper.h"
@@ -79,6 +80,18 @@ LRESULT CALLBACK VirtualDesktopSwitcher::LowLevelKeyboardProc(int nCode, WPARAM 
 
     const auto *pKeyboard = LParamToPtr<const KBDLLHOOKSTRUCT>(lParam);
 
+    // 某些情况下（例如 RDP 客户端钩子排到前面时）系统会以 vkCode=0xFF 提示低级键盘钩子被占用，
+    // 这时尽快把本程序的钩子重新挂到钩子链最前面。
+    if (pKeyboard->vkCode == 0xFF) {
+        if (!s_active->m_rdpHintPending) {
+            s_active->m_rdpHintPending = true;
+            if (s_active->m_hwnd != nullptr) {
+                PostMessageW(s_active->m_hwnd, WM_RDP_HOOK_HINT, 0, 0);
+            }
+        }
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
+
     const bool alt   = (pKeyboard->flags & LLKHF_ALTDOWN) != 0 || (static_cast<UINT>(GetAsyncKeyState(VK_MENU)) & 0x8000u) != 0;
     const bool ctrl  = (static_cast<UINT>(GetAsyncKeyState(VK_CONTROL)) & 0x8000u) != 0;
     const bool shift = (static_cast<UINT>(GetAsyncKeyState(VK_SHIFT)) & 0x8000u) != 0;
@@ -113,22 +126,95 @@ LRESULT CALLBACK VirtualDesktopSwitcher::LowLevelKeyboardProc(int nCode, WPARAM 
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
 }
 
-bool VirtualDesktopSwitcher::InstallHook(HWND hwnd) {
-    m_hwnd  = hwnd;
-    m_hHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandle(nullptr), 0);
+bool VirtualDesktopSwitcher::InstallKeyboardHook() {
+    if (m_hHook == nullptr) {
+        m_hHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandle(nullptr), 0);
+    }
     return m_hHook != nullptr;
 }
 
-void VirtualDesktopSwitcher::UninstallHook() {
+void VirtualDesktopSwitcher::UninstallKeyboardHook() {
     if (m_hHook != nullptr) {
         UnhookWindowsHookEx(m_hHook);
         m_hHook = nullptr;
     }
 }
 
+bool VirtualDesktopSwitcher::InstallHook(HWND hwnd) {
+    m_hwnd = hwnd;
+    const bool ok = InstallKeyboardHook();
+    if (m_hForegroundHook == nullptr) {
+        m_hForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+                                            ForegroundEventProc, 0, 0,
+                                            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        if (m_hForegroundHook == nullptr) {
+            Log(L"[WARN] Failed to install foreground WinEvent hook");
+        }
+    }
+    return ok;
+}
+
+void VirtualDesktopSwitcher::UninstallHook() {
+    UninstallKeyboardHook();
+    if (m_hForegroundHook != nullptr) {
+        UnhookWinEvent(m_hForegroundHook);
+        m_hForegroundHook = nullptr;
+    }
+}
+
 bool VirtualDesktopSwitcher::ReinstallHook() {
-    UninstallHook();
-    return InstallHook(m_hwnd);
+    // 只重排键盘钩子，保留前台事件钩子，避免重复注册和丢失 RDP 激活事件。
+    UninstallKeyboardHook();
+    return InstallKeyboardHook();
+}
+
+bool VirtualDesktopSwitcher::IsRdpClientWindow(HWND hwnd) {
+    if (hwnd == nullptr || IsWindow(hwnd) == 0) { return false; }
+    wchar_t cls[64]{};
+    if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) == 0) { return false; }
+    return std::wcscmp(cls, L"TscShellContainerClass") == 0;
+}
+
+void CALLBACK VirtualDesktopSwitcher::ForegroundEventProc(HWINEVENTHOOK /*hWinEventHook*/, DWORD event,
+                                                          HWND hwnd, LONG /*idObject*/, LONG /*idChild*/,
+                                                          DWORD /*dwEventThread*/, DWORD /*dwmsEventTime*/) {
+    if (event == EVENT_SYSTEM_FOREGROUND && s_active != nullptr) {
+        s_active->OnForegroundChanged(hwnd);
+    }
+}
+
+void VirtualDesktopSwitcher::OnForegroundChanged(HWND hwnd) {
+    if (!IsRdpClientWindow(hwnd)) { return; }
+
+    // 远程桌面客户端（mstsc）激活时可能已经在钩子链最前面安装了自己的 WH_KEYBOARD_LL 钩子。
+    // Windows 低级钩子链是“后安装先调用”，必须重新安装本程序的钩子才能继续收到 Alt+1~9 / Alt+` / Alt+D。
+    Log(L"[INFO] RDP client activated, reinstalling WH_KEYBOARD_LL hook");
+    ReinstallHook();
+
+    // mstsc 进入全屏时还可能再次调整钩子，350ms 后再补挂一次。
+    if (m_hwnd != nullptr) {
+        SetTimer(m_hwnd, kTimerRdpRehook, 350, nullptr);
+    }
+}
+
+void VirtualDesktopSwitcher::OnRdpDelayedRehook() {
+    if (IsRdpClientWindow(GetForegroundWindow())) {
+        ReinstallHook();
+        Log(L"[INFO] WH_KEYBOARD_LL hook reinstalled (RDP delayed guard)");
+    }
+}
+
+void VirtualDesktopSwitcher::OnRdpPeriodicGuard() {
+    // RDP 前台期间每秒静默兜底重排一次，覆盖激活事件丢失或 mstsc 后续再次安装钩子的情况。
+    if (IsRdpClientWindow(GetForegroundWindow())) {
+        ReinstallHook();
+    }
+}
+
+void VirtualDesktopSwitcher::OnRdpHookHint() {
+    m_rdpHintPending = false;
+    Log(L"[INFO] vkFF hook hint received, reinstalling WH_KEYBOARD_LL hook");
+    ReinstallHook();
 }
 
 int VirtualDesktopSwitcher::GetDesktopCount() const {
