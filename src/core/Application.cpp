@@ -235,13 +235,25 @@ void CALLBACK Application::ActivateWorkerProc(PTP_CALLBACK_INSTANCE /*instance*/
 
     if (ctx->delayMs > 0) { Sleep(ctx->delayMs); }
 
+    bool activated = false;
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (app->m_destroying.load(std::memory_order_acquire)
             || app->m_activateSeq.load(std::memory_order_acquire) != ctx->seq) {
             break;
         }
-        if (VirtualDesktopSwitcher::ActivateTopWindowOnMonitor(ctx->mon)) { break; }
+        if (VirtualDesktopSwitcher::ActivateTopWindowOnMonitor(ctx->mon)) {
+            activated = true;
+            break;
+        }
         if (attempt < 2) { Sleep(60); }
+    }
+    if (activated
+        && !app->m_destroying.load(std::memory_order_acquire)
+        && app->m_activateSeq.load(std::memory_order_acquire) == ctx->seq
+        && app->m_switcher) {
+        // mstsc may re-install its low-level hook while its window is activated;
+        // put our hook back at the head of the chain right after activation.
+        app->m_switcher->OnTopWindowActivated();
     }
 
     app->m_activatePending.fetch_sub(1, std::memory_order_acq_rel);

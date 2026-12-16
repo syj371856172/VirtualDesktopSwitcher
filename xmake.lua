@@ -1,4 +1,4 @@
-set_version("1.5.1")
+set_version("1.5.2")
 set_encodings("utf-8")
 set_languages("c++20")
 

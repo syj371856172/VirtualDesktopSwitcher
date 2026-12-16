@@ -87,6 +87,7 @@ const wchar_t *VirtualDesktopSwitcher::ReorderReasonName(ReorderReason reason) {
     case ReorderReason::VkFFHint: return L"vkff-hint";
     case ReorderReason::Liveness: return L"liveness";
     case ReorderReason::RetryAfterError: return L"retry-after-error";
+    case ReorderReason::RdpAfterActivation: return L"rdp-after-activation";
     }
     return L"unknown";
 }
@@ -176,19 +177,36 @@ LRESULT CALLBACK VirtualDesktopSwitcher::LowLevelKeyboardProc(int nCode, WPARAM 
 }
 
 void VirtualDesktopSwitcher::UpdateModifiersFromKey(uint8_t vk, bool down) {
+    bool *slot     = nullptr;
+    bool  changed  = false;
+
     switch (vk) {
-    case VK_LSHIFT: m_lShift = down; break;
-    case VK_RSHIFT: m_rShift = down; break;
-    case VK_SHIFT: m_genericShift = down; break;
-    case VK_LCONTROL: m_lCtrl = down; break;
-    case VK_RCONTROL: m_rCtrl = down; break;
-    case VK_CONTROL: m_genericCtrl = down; break;
-    case VK_LMENU: m_lAlt = down; break;
-    case VK_RMENU: m_rAlt = down; break;
-    case VK_MENU: m_genericAlt = down; break;
-    case VK_LWIN: m_lWin = down; break;
-    case VK_RWIN: m_rWin = down; break;
+    case VK_LSHIFT: slot = &m_lShift; break;
+    case VK_RSHIFT: slot = &m_rShift; break;
+    case VK_SHIFT: slot = &m_genericShift; break;
+    case VK_LCONTROL: slot = &m_lCtrl; break;
+    case VK_RCONTROL: slot = &m_rCtrl; break;
+    case VK_CONTROL: slot = &m_genericCtrl; break;
+    case VK_LMENU: slot = &m_lAlt; break;
+    case VK_RMENU: slot = &m_rAlt; break;
+    case VK_MENU: slot = &m_genericAlt; break;
+    case VK_LWIN: slot = &m_lWin; break;
+    case VK_RWIN: slot = &m_rWin; break;
     default: break;
+    }
+
+    if (slot != nullptr) {
+        changed = (*slot != down);
+        *slot   = down;
+        // A modifier state transition starts/ends a chord. Clear any stale
+        // per-key suppression left behind by a lost keyup (for example when the
+        // desktop switch or mstsc taking the hook briefly swallowed the keyup).
+        // Without this, the next press of the same hotkey key is mistaken for
+        // auto-repeat and swallowed without switching desktops.
+        if (changed) {
+            m_suppressedVk.fill(0);
+            m_suppressedTick.fill(0);
+        }
     }
 }
 
@@ -296,7 +314,12 @@ void VirtualDesktopSwitcher::ProcessPendingReorder() {
     const ULONGLONG now = GetTickCount64();
     if (now < m_pendingReorderDue) { return; }
 
-    if (m_lastReorderTick != 0 && now - m_lastReorderTick < kReorderCooldownMs) {
+    // An RDP client re-installs its own low-level hook while being activated; the
+    // post-activation reorder must take effect immediately rather than wait for the
+    // normal cooldown, otherwise hotkeys pressed right after switching to the RDP
+    // desktop are swallowed by mstsc's hook.
+    if (m_pendingReason != ReorderReason::RdpAfterActivation
+        && m_lastReorderTick != 0 && now - m_lastReorderTick < kReorderCooldownMs) {
         m_pendingReorderDue = m_lastReorderTick + kReorderCooldownMs;
         return;
     }
@@ -628,6 +651,12 @@ void CALLBACK VirtualDesktopSwitcher::ForegroundEventProc(HWINEVENTHOOK /*hWinEv
     if (event == EVENT_SYSTEM_FOREGROUND && s_active != nullptr) {
         s_active->OnForegroundChanged(hwnd);
     }
+}
+
+void VirtualDesktopSwitcher::OnTopWindowActivated() {
+    if (m_inputHwnd.load(std::memory_order_relaxed) == nullptr) { return; }
+    if (!IsRdpClientWindow(GetForegroundWindow())) { return; }
+    RequestHookReorder(ReorderReason::RdpAfterActivation, 0);
 }
 
 void VirtualDesktopSwitcher::OnForegroundChanged(HWND hwnd) {

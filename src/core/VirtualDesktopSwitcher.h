@@ -54,6 +54,11 @@ public:
     bool IsWindowPinned(HWND hwnd) const;
     void SetPinByApp(bool use);
     void RefreshCOM();
+    // Thread-safe: called after the top-window activation worker brings a window
+    // to foreground. If that window is an RDP client, mstsc may have re-installed
+    // its low-level keyboard hook during activation, so re-hook our keyboard hook
+    // above it immediately.
+    void OnTopWindowActivated();
 
     static bool ActivateTopWindowOnMonitor(HMONITOR hMon);
     static void SetModMask(uint8_t mask) { s_modMask.store(mask, std::memory_order_relaxed); }
@@ -76,6 +81,7 @@ private:
         VkFFHint        = 4,
         Liveness        = 5,
         RetryAfterError = 6,
+        RdpAfterActivation = 7,
     };
 
     enum class InputMessage : UINT {
