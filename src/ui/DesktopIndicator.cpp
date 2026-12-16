@@ -445,18 +445,22 @@ DesktopIndicator::~DesktopIndicator() {
 
 void DesktopIndicator::RegisterRawInput() {
     if (m_layers.empty()) { return; }
-    std::array<RAWINPUTDEVICE, 2> devices{};
+    // 键盘 Raw Input 统一由独立输入线程的隐藏窗口接收（用于钩子存活对照和 Ctrl 状态转发），
+    // 这里只注册鼠标 Raw Input，避免同一设备类被本窗口覆盖注册。
+    std::array<RAWINPUTDEVICE, 1> devices{};
     devices[0].usUsagePage = HID_USAGE_PAGE_GENERIC;
     devices[0].usUsage     = HID_USAGE_GENERIC_MOUSE;
     devices[0].dwFlags     = RIDEV_INPUTSINK;
     devices[0].hwndTarget  = m_layers[0].hwnd;
-    devices[1].usUsagePage = HID_USAGE_PAGE_GENERIC;
-    devices[1].usUsage     = HID_USAGE_GENERIC_KEYBOARD;
-    devices[1].dwFlags     = RIDEV_INPUTSINK;
-    devices[1].hwndTarget  = m_layers[0].hwnd;
     if (RegisterRawInputDevices(devices.data(), static_cast<UINT>(devices.size()), sizeof(RAWINPUTDEVICE)) == 0) {
         Log(L"[ERROR] RegisterRawInputDevices failed");
     }
+}
+
+void DesktopIndicator::SetCtrlHeldFromRawInput(bool down) {
+    if (m_ctrlHeld == down) { return; }
+    m_ctrlHeld = down;
+    UpdateClickThroughStyle();
 }
 
 bool DesktopIndicator::WantClickThrough() const {

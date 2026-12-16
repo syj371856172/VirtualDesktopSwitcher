@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <string>
 
 enum class ShowMode : std::uint8_t { AlwaysShow           = 0, // 总是显示（置顶）

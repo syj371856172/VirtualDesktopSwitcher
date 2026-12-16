@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 void ActivateWindow(HWND hwnd) {
     HWND        foreHwnd     = GetForegroundWindow();

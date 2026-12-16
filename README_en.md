@@ -16,7 +16,8 @@
 ## 🆕 What's new in this fork
 
 - **Windows 11 22H2 / 23H2 support**: Uses the newer virtual desktop COM interface `B2F925B9-5A0F-4D2E-9F4D-2B1507593C10` introduced in Build 22621–22631 (extra vtable slots and reserved parameters), with the matching modern `IVirtualDesktop` IID; retains the Windows 10 and Win11 24H2 classic fallback paths.
-- **RDP fullscreen hotkeys**: When `mstsc` is fullscreen, `TscShellContainerClass` takes over the low-level keyboard hook. This fork watches foreground window changes, detects the RDP fullscreen client, and re-registers its own hook with periodic protection so `Alt + 1~9`, ``Alt + ` `` and `Alt + D` still control the **local** virtual desktops.
+- **RDP fullscreen hotkeys**: When `mstsc` is fullscreen, `TscShellContainerClass` takes over the low-level keyboard hook. This fork watches foreground window changes and performs debounced, on-demand hook reordering when the RDP client becomes active. The low-level keyboard hook runs on a dedicated input thread with explicit modifier tracking and paired keydown/keyup suppression for handled hotkeys, avoiding RDP input stalls and silent hook removal after timeouts, so `Alt + 1~9`, ``Alt + ` `` and `Alt + D` still control the **local** virtual desktops reliably.
+- **Decoupled input and desktop state**: Cross-process COM work for desktop enumeration and empty-desktop detection runs on a dedicated worker thread, and desktop switching no longer blocks on synchronous `Sleep` polling. Logs include millisecond timestamps, thread IDs, hook/Raw Input heartbeats and slow-message warnings for diagnosing intermittent issues.
 
 ## ✨ Features
 

@@ -1,6 +1,7 @@
 #include "VirtualDesktopSwitcher.h"
 
 #include <dwmapi.h>
+#include <hidusage.h>
 
 #include <cwchar>
 #include <string>
@@ -10,6 +11,8 @@
 #include "util/Utils.h"
 
 namespace {
+
+constexpr wchar_t kInputWindowClass[] = L"VirtualDesktopSwitcherInputClass";
 
 struct FindWindowCtx {
     HMONITOR hMonitor; // nullptr = 跳过
@@ -51,10 +54,17 @@ HWND FindTopWindowOnMonitor(HMONITOR hMon) {
     return ctx.foundWindow;
 }
 
+bool IsWindowClass(HWND hwnd, const wchar_t *className) {
+    if (hwnd == nullptr || IsWindow(hwnd) == 0) { return false; }
+    wchar_t cls[64]{};
+    if (GetClassNameW(hwnd, cls, static_cast<int>(sizeof(cls) / sizeof(cls[0]))) == 0) { return false; }
+    return std::wcscmp(cls, className) == 0;
+}
+
 } // namespace
 
 VirtualDesktopSwitcher           *VirtualDesktopSwitcher::s_active            = nullptr;
-ModMask                           VirtualDesktopSwitcher::s_modMask           = ModMask::Alt;
+std::atomic<uint8_t>              VirtualDesktopSwitcher::s_modMask{static_cast<uint8_t>(ModMask::Alt)};
 uint8_t                           VirtualDesktopSwitcher::s_prevDesktopKey    = VK_OEM_3;
 uint8_t                           VirtualDesktopSwitcher::s_pinAllDesktopsKey = 'D';
 std::array<uint8_t, kMaxDesktops> VirtualDesktopSwitcher::s_desktopKeys       = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
@@ -65,8 +75,31 @@ VirtualDesktopSwitcher::VirtualDesktopSwitcher()
 }
 
 VirtualDesktopSwitcher::~VirtualDesktopSwitcher() {
-    s_active = nullptr;
     UninstallHook();
+    s_active = nullptr;
+}
+
+const wchar_t *VirtualDesktopSwitcher::ReorderReasonName(ReorderReason reason) {
+    switch (reason) {
+    case ReorderReason::Manual: return L"manual";
+    case ReorderReason::RdpForeground: return L"rdp-foreground";
+    case ReorderReason::RdpDelayed: return L"rdp-delayed";
+    case ReorderReason::VkFFHint: return L"vkff-hint";
+    case ReorderReason::Liveness: return L"liveness";
+    case ReorderReason::RetryAfterError: return L"retry-after-error";
+    }
+    return L"unknown";
+}
+
+bool VirtualDesktopSwitcher::IsRdpClientWindow(HWND hwnd) {
+    if (hwnd == nullptr || IsWindow(hwnd) == 0) { return false; }
+    if (IsWindowClass(hwnd, L"TscShellContainerClass")) { return true; }
+
+    const HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root != nullptr && root != hwnd && IsWindowClass(root, L"TscShellContainerClass")) { return true; }
+
+    const HWND rootOwner = GetAncestor(hwnd, GA_ROOTOWNER);
+    return rootOwner != nullptr && rootOwner != root && IsWindowClass(rootOwner, L"TscShellContainerClass");
 }
 
 LRESULT CALLBACK VirtualDesktopSwitcher::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -74,75 +107,475 @@ LRESULT CALLBACK VirtualDesktopSwitcher::LowLevelKeyboardProc(int nCode, WPARAM 
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
     }
 
-    if (wParam != WM_KEYDOWN && wParam != WM_SYSKEYDOWN) {
-        return CallNextHookEx(nullptr, nCode, wParam, lParam);
-    }
+    VirtualDesktopSwitcher *self = s_active;
+    self->m_hookSeen++;
 
     const auto *pKeyboard = LParamToPtr<const KBDLLHOOKSTRUCT>(lParam);
+    const uint32_t vk     = pKeyboard->vkCode;
 
-    // 某些情况下（例如 RDP 客户端钩子排到前面时）系统会以 vkCode=0xFF 提示低级键盘钩子被占用，
-    // 这时尽快把本程序的钩子重新挂到钩子链最前面。
-    if (pKeyboard->vkCode == 0xFF) {
-        if (!s_active->m_rdpHintPending) {
-            s_active->m_rdpHintPending = true;
-            if (s_active->m_hwnd != nullptr) {
-                PostMessageW(s_active->m_hwnd, WM_RDP_HOOK_HINT, 0, 0);
+    // vkCode 0xFF 是 mstsc 安装钩子时发出的提示事件；只作为重排请求，不在回调里做任何重活。
+    if (vk == 0xFF) {
+        self->m_vkffCount++;
+        if (!self->m_vkffHintQueued) {
+            self->m_vkffHintQueued = true;
+            HWND inputHwnd = self->m_inputHwnd.load(std::memory_order_relaxed);
+            if (inputHwnd != nullptr) {
+                PostMessageW(inputHwnd, static_cast<UINT>(InputMessage::Reorder),
+                             static_cast<WPARAM>(ReorderReason::VkFFHint), 0);
             }
         }
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
     }
 
-    const bool alt   = (pKeyboard->flags & LLKHF_ALTDOWN) != 0 || (static_cast<UINT>(GetAsyncKeyState(VK_MENU)) & 0x8000u) != 0;
-    const bool ctrl  = (static_cast<UINT>(GetAsyncKeyState(VK_CONTROL)) & 0x8000u) != 0;
-    const bool shift = (static_cast<UINT>(GetAsyncKeyState(VK_SHIFT)) & 0x8000u) != 0;
-    const bool win   = (static_cast<UINT>(GetAsyncKeyState(VK_LWIN)) & 0x8000u) != 0 || (static_cast<UINT>(GetAsyncKeyState(VK_RWIN)) & 0x8000u) != 0;
+    const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+    const bool isKeyUp   = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+    if (!isKeyDown && !isKeyUp) {
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
 
-    ModMask held = ModMask::None;
-    if (alt) { held |= ModMask::Alt; }
-    if (ctrl) { held |= ModMask::Ctrl; }
-    if (shift) { held |= ModMask::Shift; }
-    if (win) { held |= ModMask::Win; }
-    bool match = held != ModMask::None && held == s_modMask;
+    if (vk < self->m_suppressedVk.size()) {
+        if (isKeyDown) {
+            self->UpdateModifiersFromKey(static_cast<uint8_t>(vk), true);
 
-    if (match) {
-        for (int i = 0; i < kMaxDesktops; ++i) {
-            if (pKeyboard->vkCode == s_desktopKeys.at(i)) {
-                PostMessage(s_active->m_hwnd, WM_SWITCH_DESKTOP, i, 0);
+            // 已消费的热键自动重复：继续吞掉，避免重复触发切桌面。
+            // 若 keyup 丢失（例如安全桌面/UAC 切换），超时后允许状态自愈。
+            if (self->m_suppressedVk[vk] != 0) {
+                if (pKeyboard->time - self->m_suppressedTick[vk] <= 5000) {
+                    self->m_autoRepeatCount++;
+                    return 1;
+                }
+                self->m_suppressedVk[vk]   = 0;
+                self->m_suppressedTick[vk] = 0;
+            }
+
+            const ModMask expected = static_cast<ModMask>(s_modMask.load(std::memory_order_relaxed));
+            const ModMask held     = self->CurrentModifiers(*pKeyboard);
+            if (held != ModMask::None && held == expected && self->DispatchHotkey(static_cast<uint8_t>(vk), held)) {
+                self->m_suppressedVk[vk]     = 1;
+                self->m_suppressedTick[vk]   = pKeyboard->time;
+                self->m_suppressedCount++;
+                return 1;
+            }
+        } else {
+            self->UpdateModifiersFromKey(static_cast<uint8_t>(vk), false);
+
+            // 成对吞掉被消费热键的抬起事件，避免 mstsc 收到孤儿 keyup。
+            if (self->m_suppressedVk[vk] != 0) {
+                self->m_suppressedVk[vk]   = 0;
+                self->m_suppressedTick[vk] = 0;
                 return 1;
             }
         }
-    }
-
-    if (match && pKeyboard->vkCode == s_prevDesktopKey && s_active->m_previousDesktop >= 0) {
-        PostMessage(s_active->m_hwnd, WM_SWITCH_DESKTOP, s_active->m_previousDesktop, 0);
-        return 1;
-    }
-
-    if (match && pKeyboard->vkCode == s_pinAllDesktopsKey) {
-        PostMessage(s_active->m_hwnd, WM_TOGGLE_PIN_ALL_DESKTOPS, 0, 0);
-        return 1;
+    } else if (isKeyDown) {
+        self->UpdateModifiersFromKey(static_cast<uint8_t>(vk), true);
+    } else {
+        self->UpdateModifiersFromKey(static_cast<uint8_t>(vk), false);
     }
 
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
 }
 
-bool VirtualDesktopSwitcher::InstallKeyboardHook() {
-    if (m_hHook == nullptr) {
-        m_hHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandle(nullptr), 0);
+void VirtualDesktopSwitcher::UpdateModifiersFromKey(uint8_t vk, bool down) {
+    switch (vk) {
+    case VK_LSHIFT: m_lShift = down; break;
+    case VK_RSHIFT: m_rShift = down; break;
+    case VK_SHIFT: m_genericShift = down; break;
+    case VK_LCONTROL: m_lCtrl = down; break;
+    case VK_RCONTROL: m_rCtrl = down; break;
+    case VK_CONTROL: m_genericCtrl = down; break;
+    case VK_LMENU: m_lAlt = down; break;
+    case VK_RMENU: m_rAlt = down; break;
+    case VK_MENU: m_genericAlt = down; break;
+    case VK_LWIN: m_lWin = down; break;
+    case VK_RWIN: m_rWin = down; break;
+    default: break;
     }
-    return m_hHook != nullptr;
 }
 
-void VirtualDesktopSwitcher::UninstallKeyboardHook() {
+ModMask VirtualDesktopSwitcher::CurrentModifiers(const KBDLLHOOKSTRUCT &key) const {
+    ModMask held = ModMask::None;
+    if (m_lAlt || m_rAlt || m_genericAlt || (key.flags & LLKHF_ALTDOWN) != 0) { held |= ModMask::Alt; }
+    if (m_lCtrl || m_rCtrl || m_genericCtrl) { held |= ModMask::Ctrl; }
+    if (m_lShift || m_rShift || m_genericShift) { held |= ModMask::Shift; }
+    if (m_lWin || m_rWin) { held |= ModMask::Win; }
+    return held;
+}
+
+bool VirtualDesktopSwitcher::DispatchHotkey(uint8_t vk, ModMask /*held*/) {
+    if (m_hwnd == nullptr) { return false; }
+
+    for (int i = 0; i < kMaxDesktops; ++i) {
+        if (vk == s_desktopKeys.at(i)) {
+            return PostMessageW(m_hwnd, WM_SWITCH_DESKTOP, static_cast<WPARAM>(i), 0) != 0;
+        }
+    }
+
+    if (vk == s_prevDesktopKey) {
+        return PostMessageW(m_hwnd, WM_SWITCH_PREV_DESKTOP, 0, 0) != 0;
+    }
+
+    if (vk == s_pinAllDesktopsKey) {
+        return PostMessageW(m_hwnd, WM_TOGGLE_PIN_ALL_DESKTOPS, 0, 0) != 0;
+    }
+
+    return false;
+}
+
+void VirtualDesktopSwitcher::ResetInputState() {
+    // Only used on system resume / reinstall, where no hotkey is being pressed.
+    m_lShift = m_rShift = m_genericShift = false;
+    m_lCtrl = m_rCtrl = m_genericCtrl = false;
+    m_lAlt = m_rAlt = m_genericAlt = false;
+    m_lWin = m_rWin = false;
+    m_suppressedVk.fill(0);
+    m_suppressedTick.fill(0);
+}
+
+void VirtualDesktopSwitcher::ForwardRawCtrlState() {
+    const bool ctrl = m_rawLCtrl || m_rawRCtrl || m_rawGenericCtrl;
+    if (ctrl == m_rawCtrlReported) { return; }
+    m_rawCtrlReported = ctrl;
+    if (m_hwnd != nullptr) {
+        PostMessageW(m_hwnd, WM_VDS_RAW_CTRL_STATE, ctrl ? 1 : 0, 0);
+    }
+}
+
+void VirtualDesktopSwitcher::OnInputRaw(HRAWINPUT hRaw) {
+    RAWINPUT raw{};
+    UINT     size = sizeof(raw);
+    const UINT got = GetRawInputData(hRaw, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER));
+    if (got == static_cast<UINT>(-1) || got == 0) { return; }
+    if (raw.header.dwType != RIM_TYPEKEYBOARD) { return; }
+
+    m_rawSeen++;
+
+    const RAWKEYBOARD &kb   = raw.data.keyboard;
+    const bool         down = (kb.Flags & RI_KEY_BREAK) == 0;
+    bool               ctrlChanged = false;
+
+    switch (kb.VKey) {
+    case VK_LCONTROL:
+        m_rawLCtrl = down;
+        ctrlChanged = true;
+        break;
+    case VK_RCONTROL:
+        m_rawRCtrl = down;
+        ctrlChanged = true;
+        break;
+    case VK_CONTROL:
+        m_rawGenericCtrl = down;
+        ctrlChanged = true;
+        break;
+    default: break;
+    }
+    if (ctrlChanged) { ForwardRawCtrlState(); }
+}
+
+void VirtualDesktopSwitcher::HandleInputReorderMessage(WPARAM reason, LPARAM delayMs) {
+    const auto r = static_cast<ReorderReason>(reason);
+    if (r == ReorderReason::VkFFHint) { m_vkffHintQueued = false; }
+
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG delay = (delayMs > 0) ? static_cast<ULONGLONG>(delayMs) : 0;
+    const ULONGLONG due = now + delay;
+
+    if (m_pendingReorderDue == 0 || due < m_pendingReorderDue) {
+        if (m_pendingReorderDue != 0) { m_reorderMerged++; }
+        m_pendingReorderDue = due;
+        m_pendingReason     = r;
+    } else {
+        m_reorderMerged++;
+    }
+
+    ProcessPendingReorder();
+}
+
+void VirtualDesktopSwitcher::ProcessPendingReorder() {
+    if (m_pendingReorderDue == 0) { return; }
+
+    const ULONGLONG now = GetTickCount64();
+    if (now < m_pendingReorderDue) { return; }
+
+    if (m_lastReorderTick != 0 && now - m_lastReorderTick < kReorderCooldownMs) {
+        m_pendingReorderDue = m_lastReorderTick + kReorderCooldownMs;
+        return;
+    }
+
+    DoHookReorder(m_pendingReason);
+}
+
+void VirtualDesktopSwitcher::DoHookReorder(ReorderReason reason) {
+    // Install the new hook BEFORE removing the old one. Unhooking first leaves a
+    // short window where no hook is active; input occurring there (especially a
+    // hotkey keyup) would be missed and leave the suppression state stuck.
+    HHOOK newHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
+    m_lastReorderTick = GetTickCount64();
+    m_reorderCount++;
+    m_pendingReorderDue = 0;
+
+    if (newHook == nullptr) {
+        const DWORD err = GetLastError();
+        Log(L"[ERROR] WH_KEYBOARD_LL reorder failed (reason=" + std::wstring(ReorderReasonName(reason))
+            + L", err=" + std::to_wstring(err) + L")");
+        m_pendingReorderDue = m_lastReorderTick + 1000;
+        m_pendingReason     = ReorderReason::RetryAfterError;
+        return;
+    }
+
+    HHOOK oldHook = m_hHook;
+    m_hHook       = newHook;
+    if (oldHook != nullptr) { UnhookWindowsHookEx(oldHook); }
+
+    Log(L"[INFO] WH_KEYBOARD_LL reordered on input thread (reason=" + std::wstring(ReorderReasonName(reason))
+        + L", total=" + std::to_wstring(m_reorderCount)
+        + L", merged=" + std::to_wstring(m_reorderMerged) + L")");
+}
+
+void VirtualDesktopSwitcher::OnInputTimer() {
+    const ULONGLONG now = GetTickCount64();
+
+    // 比较钩子回调计数与 Raw Input 计数：Raw Input 仍活跃但钩子完全没有收到事件，
+    // 说明钩子已被系统静默摘除或被 mstsc 的钩子挡住，此时才请求一次受控重排。
+    const uint64_t raw  = m_rawSeen;
+    const uint64_t hook = m_hookSeen;
+    const uint64_t dRaw  = raw - m_lastGuardRaw;
+    const uint64_t dHook = hook - m_lastGuardHook;
+    m_lastGuardRaw  = raw;
+    m_lastGuardHook = hook;
+
+    if (dHook > 0) {
+        m_rawWhileStalled = 0;
+    } else if (dRaw > 0) {
+        m_rawWhileStalled += dRaw;
+        if (m_rawWhileStalled >= 2 && m_hHook != nullptr && m_pendingReorderDue == 0) {
+            m_rawWhileStalled = 0;
+            Log(L"[WARN] Input hook liveness mismatch (raw=" + std::to_wstring(m_rawSeen)
+                + L", hook=" + std::to_wstring(m_hookSeen) + L"), requesting reorder");
+            HandleInputReorderMessage(static_cast<WPARAM>(ReorderReason::Liveness), 0);
+        }
+    }
+
+    ProcessPendingReorder();
+
+    if (now - m_lastStatsLogTick >= 10000) {
+        const bool changed = (m_hookSeen != m_statsHook) || (m_rawSeen != m_statsRaw)
+                             || (m_vkffCount != m_statsVkff) || (m_reorderCount != m_statsReorder);
+        if (changed || now - m_lastStatsLogTick >= 60000) {
+            Log(L"[DEBUG] Input heartbeat: hook=" + std::to_wstring(m_hookSeen)
+                + L" raw=" + std::to_wstring(m_rawSeen)
+                + L" vkff=" + std::to_wstring(m_vkffCount)
+                + L" reorders=" + std::to_wstring(m_reorderCount)
+                + L" merged=" + std::to_wstring(m_reorderMerged)
+                + L" suppressed=" + std::to_wstring(m_suppressedCount)
+                + L" autoRepeat=" + std::to_wstring(m_autoRepeatCount));
+            m_statsHook    = m_hookSeen;
+            m_statsRaw     = m_rawSeen;
+            m_statsVkff    = m_vkffCount;
+            m_statsReorder = m_reorderCount;
+            m_lastStatsLogTick = now;
+        }
+    }
+}
+
+LRESULT CALLBACK VirtualDesktopSwitcher::InputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCCREATE) {
+        auto *cs = reinterpret_cast<CREATESTRUCTW *>(lParam); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        return TRUE;
+    }
+
+    auto *self = GetWndUserData<VirtualDesktopSwitcher>(hwnd);
+    if (self == nullptr) {
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    switch (msg) {
+    case WM_INPUT:
+        self->OnInputRaw(reinterpret_cast<HRAWINPUT>(lParam)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+        break;
+
+    case WM_TIMER:
+        if (wParam == kInputGuardTimerId) {
+            self->OnInputTimer();
+            return 0;
+        }
+        break;
+
+    case static_cast<UINT>(InputMessage::Reorder):
+        self->HandleInputReorderMessage(wParam, lParam);
+        return 0;
+
+    case static_cast<UINT>(InputMessage::ResetState):
+        self->ResetInputState();
+        return 0;
+
+    case static_cast<UINT>(InputMessage::Quit): {
+        KillTimer(hwnd, kInputGuardTimerId);
+        if (self->m_hHook != nullptr) {
+            UnhookWindowsHookEx(self->m_hHook);
+            self->m_hHook = nullptr;
+            Log(L"[INFO] Input thread stopping; WH_KEYBOARD_LL unhooked");
+        }
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = HID_USAGE_PAGE_GENERIC;
+        rid.usUsage     = HID_USAGE_GENERIC_KEYBOARD;
+        rid.dwFlags     = RIDEV_REMOVE;
+        rid.hwndTarget  = nullptr;
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        DestroyWindow(hwnd);
+        PostQuitMessage(0);
+        return 0;
+    }
+
+    case WM_DESTROY:
+        return 0;
+
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void VirtualDesktopSwitcher::RunInputThread() {
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+
+    WNDCLASSW existing{};
+    if (GetClassInfoW(hInst, kInputWindowClass, &existing) == 0) {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc   = InputWndProc;
+        wc.hInstance     = hInst;
+        wc.lpszClassName = kInputWindowClass;
+        if (RegisterClassW(&wc) == 0) {
+            Log(L"[ERROR] Failed to register input window class");
+            m_inputStartOk = false;
+            if (m_inputReadyEvent != nullptr) { SetEvent(m_inputReadyEvent); }
+            return;
+        }
+    }
+
+    HWND hwnd = CreateWindowExW(0, kInputWindowClass, L"VDS-Input", WS_POPUP,
+                                0, 0, 0, 0, nullptr, nullptr, hInst, this);
+    if (hwnd == nullptr) {
+        Log(L"[ERROR] Failed to create input window (err=" + std::to_wstring(GetLastError()) + L")");
+        m_inputStartOk = false;
+        if (m_inputReadyEvent != nullptr) { SetEvent(m_inputReadyEvent); }
+        return;
+    }
+
+    m_inputHwnd.store(hwnd, std::memory_order_release);
+
+    m_rawLCtrl        = (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0;
+    m_rawRCtrl        = (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0;
+    m_rawGenericCtrl  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    m_rawCtrlReported = m_rawLCtrl || m_rawRCtrl || m_rawGenericCtrl;
+
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = HID_USAGE_PAGE_GENERIC;
+    rid.usUsage     = HID_USAGE_GENERIC_KEYBOARD;
+    rid.dwFlags     = RIDEV_INPUTSINK;
+    rid.hwndTarget  = hwnd;
+    const bool rawOk = RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE;
+    if (!rawOk) {
+        Log(L"[ERROR] RegisterRawInputDevices(keyboard) failed (err=" + std::to_wstring(GetLastError()) + L")");
+    }
+
+    m_hHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, hInst, 0);
+    if (m_hHook == nullptr) {
+        Log(L"[ERROR] SetWindowsHookEx(WH_KEYBOARD_LL) on input thread failed (err="
+            + std::to_wstring(GetLastError()) + L")");
+        if (rawOk) {
+            rid.dwFlags    = RIDEV_REMOVE;
+            rid.hwndTarget = nullptr;
+            RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        }
+        DestroyWindow(hwnd);
+        m_inputHwnd.store(nullptr, std::memory_order_release);
+        m_inputStartOk = false;
+        if (m_inputReadyEvent != nullptr) { SetEvent(m_inputReadyEvent); }
+        return;
+    }
+
+    m_lastGuardRaw     = m_rawSeen;
+    m_lastGuardHook    = m_hookSeen;
+    m_lastStatsLogTick = GetTickCount64();
+    SetTimer(hwnd, kInputGuardTimerId, kInputGuardIntervalMs, nullptr);
+    m_inputStartOk = true;
+
+    Log(L"[INFO] Dedicated input thread started; WH_KEYBOARD_LL installed on input thread"
+        + std::wstring(rawOk ? L" (keyboard Raw Input active)" : L" (keyboard Raw Input unavailable)"));
+
+    if (m_inputReadyEvent != nullptr) { SetEvent(m_inputReadyEvent); }
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
     if (m_hHook != nullptr) {
         UnhookWindowsHookEx(m_hHook);
         m_hHook = nullptr;
     }
+    m_inputHwnd.store(nullptr, std::memory_order_release);
+}
+
+DWORD WINAPI VirtualDesktopSwitcher::InputThreadProc(LPVOID param) {
+    auto *self = static_cast<VirtualDesktopSwitcher *>(param);
+    if (self != nullptr) { self->RunInputThread(); }
+    return 0;
+}
+
+void VirtualDesktopSwitcher::RequestHookReorder(ReorderReason reason, UINT delayMs) {
+    HWND inputHwnd = m_inputHwnd.load(std::memory_order_acquire);
+    if (inputHwnd != nullptr) {
+        PostMessageW(inputHwnd, static_cast<UINT>(InputMessage::Reorder),
+                     static_cast<WPARAM>(reason), static_cast<LPARAM>(delayMs));
+    }
+}
+
+void VirtualDesktopSwitcher::RequestInputReset() {
+    HWND inputHwnd = m_inputHwnd.load(std::memory_order_acquire);
+    if (inputHwnd != nullptr) {
+        PostMessageW(inputHwnd, static_cast<UINT>(InputMessage::ResetState), 0, 0);
+    }
 }
 
 bool VirtualDesktopSwitcher::InstallHook(HWND hwnd) {
-    m_hwnd = hwnd;
-    const bool ok = InstallKeyboardHook();
+    if (m_inputThread != nullptr) { return true; }
+
+    m_hwnd             = hwnd;
+    m_inputStartOk     = false;
+    m_inputReadyEvent  = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (m_inputReadyEvent == nullptr) {
+        Log(L"[ERROR] Failed to create input thread ready event");
+        return false;
+    }
+
+    m_inputThread = CreateThread(nullptr, 0, InputThreadProc, this, 0, nullptr);
+    if (m_inputThread == nullptr) {
+        Log(L"[ERROR] Failed to create input thread (err=" + std::to_wstring(GetLastError()) + L")");
+        CloseHandle(m_inputReadyEvent);
+        m_inputReadyEvent = nullptr;
+        return false;
+    }
+
+    const DWORD waitResult = WaitForSingleObject(m_inputReadyEvent, 3000);
+    CloseHandle(m_inputReadyEvent);
+    m_inputReadyEvent = nullptr;
+
+    if (waitResult != WAIT_OBJECT_0 || !m_inputStartOk) {
+        Log(L"[ERROR] Input thread startup failed");
+        HWND inputHwnd = m_inputHwnd.load(std::memory_order_acquire);
+        if (inputHwnd != nullptr && waitResult == WAIT_TIMEOUT) {
+            PostMessageW(inputHwnd, static_cast<UINT>(InputMessage::Quit), 0, 0);
+        }
+        WaitForSingleObject(m_inputThread, 1000);
+        CloseHandle(m_inputThread);
+        m_inputThread = nullptr;
+        m_hwnd        = nullptr;
+        return false;
+    }
+
     if (m_hForegroundHook == nullptr) {
         m_hForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
                                             ForegroundEventProc, 0, 0,
@@ -151,28 +584,42 @@ bool VirtualDesktopSwitcher::InstallHook(HWND hwnd) {
             Log(L"[WARN] Failed to install foreground WinEvent hook");
         }
     }
-    return ok;
+
+    return true;
 }
 
 void VirtualDesktopSwitcher::UninstallHook() {
-    UninstallKeyboardHook();
     if (m_hForegroundHook != nullptr) {
         UnhookWinEvent(m_hForegroundHook);
         m_hForegroundHook = nullptr;
     }
+
+    if (m_inputThread != nullptr) {
+        HWND inputHwnd = m_inputHwnd.load(std::memory_order_acquire);
+        if (inputHwnd != nullptr) {
+            PostMessageW(inputHwnd, static_cast<UINT>(InputMessage::Quit), 0, 0);
+        }
+        const DWORD waitResult = WaitForSingleObject(m_inputThread, 2000);
+        if (waitResult != WAIT_OBJECT_0) {
+            Log(L"[WARN] Input thread exit timeout; terminating");
+            TerminateThread(m_inputThread, 1);
+        }
+        CloseHandle(m_inputThread);
+        m_inputThread = nullptr;
+        m_hookSeen    = 0;
+        m_rawSeen     = 0;
+        m_hHook       = nullptr;
+        m_inputHwnd.store(nullptr, std::memory_order_release);
+    }
+
+    m_hwnd = nullptr;
 }
 
 bool VirtualDesktopSwitcher::ReinstallHook() {
-    // 只重排键盘钩子，保留前台事件钩子，避免重复注册和丢失 RDP 激活事件。
-    UninstallKeyboardHook();
-    return InstallKeyboardHook();
-}
-
-bool VirtualDesktopSwitcher::IsRdpClientWindow(HWND hwnd) {
-    if (hwnd == nullptr || IsWindow(hwnd) == 0) { return false; }
-    wchar_t cls[64]{};
-    if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) == 0) { return false; }
-    return std::wcscmp(cls, L"TscShellContainerClass") == 0;
+    if (m_inputThread == nullptr) { return false; }
+    RequestInputReset();
+    RequestHookReorder(ReorderReason::Manual, 0);
+    return true;
 }
 
 void CALLBACK VirtualDesktopSwitcher::ForegroundEventProc(HWINEVENTHOOK /*hWinEventHook*/, DWORD event,
@@ -186,35 +633,11 @@ void CALLBACK VirtualDesktopSwitcher::ForegroundEventProc(HWINEVENTHOOK /*hWinEv
 void VirtualDesktopSwitcher::OnForegroundChanged(HWND hwnd) {
     if (!IsRdpClientWindow(hwnd)) { return; }
 
-    // 远程桌面客户端（mstsc）激活时可能已经在钩子链最前面安装了自己的 WH_KEYBOARD_LL 钩子。
-    // Windows 低级钩子链是“后安装先调用”，必须重新安装本程序的钩子才能继续收到 Alt+1~9 / Alt+` / Alt+D。
-    Log(L"[INFO] RDP client activated, reinstalling WH_KEYBOARD_LL hook");
-    ReinstallHook();
-
-    // mstsc 进入全屏时还可能再次调整钩子，350ms 后再补挂一次。
-    if (m_hwnd != nullptr) {
-        SetTimer(m_hwnd, kTimerRdpRehook, 350, nullptr);
-    }
-}
-
-void VirtualDesktopSwitcher::OnRdpDelayedRehook() {
-    if (IsRdpClientWindow(GetForegroundWindow())) {
-        ReinstallHook();
-        Log(L"[INFO] WH_KEYBOARD_LL hook reinstalled (RDP delayed guard)");
-    }
-}
-
-void VirtualDesktopSwitcher::OnRdpPeriodicGuard() {
-    // RDP 前台期间每秒静默兜底重排一次，覆盖激活事件丢失或 mstsc 后续再次安装钩子的情况。
-    if (IsRdpClientWindow(GetForegroundWindow())) {
-        ReinstallHook();
-    }
-}
-
-void VirtualDesktopSwitcher::OnRdpHookHint() {
-    m_rdpHintPending = false;
-    Log(L"[INFO] vkFF hook hint received, reinstalling WH_KEYBOARD_LL hook");
-    ReinstallHook();
+    Log(L"[INFO] RDP foreground detected; scheduling controlled hook reorder");
+    // Do not reset modifier state here: RDP activation commonly happens in the
+    // middle of a hotkey still being held, and resetting would drop the next press.
+    RequestHookReorder(ReorderReason::RdpForeground, 0);
+    RequestHookReorder(ReorderReason::RdpDelayed, 450);
 }
 
 int VirtualDesktopSwitcher::GetDesktopCount() const {
@@ -240,14 +663,17 @@ void VirtualDesktopSwitcher::RefreshCOM() {
 void VirtualDesktopSwitcher::SwitchToDesktop(int index) {
     if (index < 0 || m_pVDeskHelper == nullptr) { return; }
 
-    const int currentIndex = GetCurrentDesktopIndex();
-    if (index == currentIndex) { return; }
-    m_previousDesktop = currentIndex;
-
+    // 读取工作线程维护的当前桌面提示，避免在 UI 线程做同步 COM 查询；无提示时直接切换。
+    if (m_hintCurrentDesktop >= 0 && m_hintCurrentDesktop != index) {
+        m_previousDesktop = m_hintCurrentDesktop;
+    }
     m_pVDeskHelper->SwitchToDesktop(index);
-    for (int retry = 0; retry < 20; ++retry) {
-        if (GetCurrentDesktopIndex() == index) { break; }
-        Sleep(10);
+    m_hintCurrentDesktop = index;
+}
+
+void VirtualDesktopSwitcher::SwitchToPreviousDesktop() {
+    if (m_previousDesktop >= 0) {
+        SwitchToDesktop(m_previousDesktop);
     }
 }
 
@@ -297,15 +723,14 @@ bool VirtualDesktopSwitcher::ActivateTopWindowOnMonitor(HMONITOR hMon) {
         Log(L"[DEBUG] ActivateTopWindowOnMonitor: no window");
         return false;
     }
-    for (int retry = 0; retry < 3; ++retry) {
-        ActivateWindow(hwnd);
-        if (GetForegroundWindow() == hwnd) {
-            SendInput(1, &input, sizeof(input));
-            Log(L"[DEBUG] ActivateTopWindowOnMonitor: " + GetWindowTitle(hwnd));
-            return true;
-        }
-        Sleep(30);
+
+    // 只做一次非阻塞尝试；调用方用异步定时器负责重试，避免 Sleep 阻塞 UI / 钩子线程。
+    ActivateWindow(hwnd);
+    if (GetForegroundWindow() == hwnd) {
+        SendInput(1, &input, sizeof(input));
+        Log(L"[DEBUG] ActivateTopWindowOnMonitor: " + GetWindowTitle(hwnd));
+        return true;
     }
-    Log(L"[DEBUG] ActivateTopWindowOnMonitor: failed for " + GetWindowTitle(hwnd));
+    Log(L"[DEBUG] ActivateTopWindowOnMonitor: not foreground for " + GetWindowTitle(hwnd));
     return false;
 }

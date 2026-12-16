@@ -196,7 +196,7 @@ bool VirtualDesktopHelper::InitDesktopManagerInternal(Microsoft::WRL::ComPtr<ISe
         hr = sp->QueryService(*c.service, *c.iid, ComPtrAsVoid(m_virtualDesktopManagerInternal));
         if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal != nullptr) {
             m_profile           = c.profile;
-            m_iidVirtualDesktop = c.profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
+            m_iidVirtualDesktop = c.profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : kVdsIID_IVirtualDesktop;
             Log(L"[INFO] IVirtualDesktopManagerInternal created (QueryService)");
             return true;
         }
@@ -219,7 +219,7 @@ bool VirtualDesktopHelper::InitDesktopManagerInternal(Microsoft::WRL::ComPtr<ISe
             hr = shell->QueryInterface(*iid, ComPtrAsVoid(m_virtualDesktopManagerInternal));
             if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal != nullptr) {
                 m_profile           = (iid == &IID_IVirtualDesktopManagerInternal_Win10) ? VdProfile::Win10 : VdProfile::Classic;
-                m_iidVirtualDesktop = m_profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
+                m_iidVirtualDesktop = m_profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : kVdsIID_IVirtualDesktop;
                 Log(L"[INFO] IVirtualDesktopManagerInternal created (QI from immersiveShell)");
                 return true;
             }
@@ -246,7 +246,7 @@ bool VirtualDesktopHelper::InitDesktopManagerInternal(Microsoft::WRL::ComPtr<ISe
                 hr = vdMgr->QueryInterface(*iid, ComPtrAsVoid(m_virtualDesktopManagerInternal));
                 if (SUCCEEDED(hr) && m_virtualDesktopManagerInternal != nullptr) {
                     m_profile           = (iid == &IID_IVirtualDesktopManagerInternal_Win10) ? VdProfile::Win10 : VdProfile::Classic;
-                    m_iidVirtualDesktop = m_profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : __uuidof(IVirtualDesktop);
+                    m_iidVirtualDesktop = m_profile == VdProfile::Win10 ? IID_IVirtualDesktop_Win10 : kVdsIID_IVirtualDesktop;
                     Log(L"[INFO] IVirtualDesktopManagerInternal created (QI from vdMgr)");
                     return true;
                 }
@@ -263,7 +263,7 @@ void VirtualDesktopHelper::VerifyDesktopIID() {
     if (GetCurrentDesktop(testDesktop)) {
         Microsoft::WRL::ComPtr<IUnknown> testQI;
         if (FAILED(testDesktop->QueryInterface(m_iidVirtualDesktop, ComPtrAsVoid(testQI)))) {
-            const std::array<IID, 3> candidates = {IID_IVirtualDesktop_Win11Modern, __uuidof(IVirtualDesktop), IID_IVirtualDesktop_Win10};
+            const std::array<IID, 3> candidates = {IID_IVirtualDesktop_Win11Modern, kVdsIID_IVirtualDesktop, IID_IVirtualDesktop_Win10};
             for (const auto &candidate : candidates) {
                 if (IsEqualGUID(candidate, m_iidVirtualDesktop) != 0) { continue; }
                 if (SUCCEEDED(testDesktop->QueryInterface(candidate, ComPtrAsVoid(testQI)))) {
@@ -304,7 +304,7 @@ void VirtualDesktopHelper::InitDesktopManager() {
 
 void VirtualDesktopHelper::InitPinnedApps(Microsoft::WRL::ComPtr<IServiceProvider> &sp) {
     HRESULT hr = sp->QueryService(CLSID_VirtualDesktopPinnedApps,
-                                  __uuidof(IVirtualDesktopPinnedApps),
+                                  kVdsIID_IVirtualDesktopPinnedApps,
                                   ComPtrAsVoid(m_pinnedApps));
     if (SUCCEEDED(hr)) {
         Log(L"[INFO] IVirtualDesktopPinnedApps created successfully");

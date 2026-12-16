@@ -7,6 +7,10 @@
 
 #include "util/Utils.h"
 
+// Explicit IIDs avoid compiler-specific __uuidof support for locally declared interfaces (MinGW/MSVC compatible).
+inline const IID kVdsIID_IVirtualDesktop             = {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}};
+inline const IID kVdsIID_IVirtualDesktopPinnedApps   = {0x4CE81583, 0x1E4C, 0x4632, {0xA6, 0x21, 0x07, 0xA5, 0x35, 0x43, 0x14, 0x8F}};
+
 // IVirtualDesktop接口定义（桌面名从注册表读取，不依赖 GetName 的版本变体）
 MIDL_INTERFACE("3F07F4BE-B107-441A-AF0F-39D82529072C")
 IVirtualDesktop : public IUnknown { // NOLINT(cppcoreguidelines-virtual-class-destructor)
@@ -162,5 +166,5 @@ private:
     Microsoft::WRL::ComPtr<IApplicationViewCollection>              m_viewCollection;
     Microsoft::WRL::ComPtr<IVirtualDesktopPinnedApps>               m_pinnedApps;
     bool                                                            m_pinByApp          = false;
-    IID                                                             m_iidVirtualDesktop = __uuidof(IVirtualDesktop);
+    IID                                                             m_iidVirtualDesktop = kVdsIID_IVirtualDesktop;
 };

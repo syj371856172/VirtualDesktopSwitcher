@@ -98,6 +98,7 @@ public:
     void SetCurrentDesktopName(const std::wstring &name);
     void SetDisplayMode(IndicatorDisplayMode mode);
     void SetSwitchDesktopCallback(std::function<void(int)> cb) { m_switchDesktopFn = std::move(cb); }
+    void SetCtrlHeldFromRawInput(bool down);
     void UnembedTaskbarIndicator();
     HWND CreateMonitorWindow(HINSTANCE hInst);
 
