@@ -98,7 +98,7 @@ INT_PTR CALLBACK AboutDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto *nmhdr = reinterpret_cast<NMHDR *>(lp); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
         if (nmhdr->idFrom == IDC_HOMEPAGE && nmhdr->code == NM_CLICK) {
             ShellExecuteW(hwnd, L"open",
-                          L"https://github.com/choyy/VirtualDesktopSwitcher",
+                          L"https://github.com/syj371856172/VirtualDesktopSwitcher",
                           nullptr, nullptr, SW_SHOW);
             return TRUE;
         }

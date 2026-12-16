@@ -18,7 +18,7 @@ BEGIN
             VALUE "FileDescription",  "Virtual Desktop Switcher"
             VALUE "FileVersion",      APP_VERSION
             VALUE "InternalName",     "VirtualDesktopSwitcher"
-            VALUE "LegalCopyright",   "Copyright (C) 2026 Chooyy. MIT License."
+            VALUE "LegalCopyright",   "Copyright (C) 2026 Chooyy and contributors. MIT License. RDP and Windows 11 22H2 modifications by syj371856172."
             VALUE "OriginalFilename", "VirtualDesktopSwitcher.exe"
             VALUE "ProductName",      "VirtualDesktopSwitcher"
             VALUE "ProductVersion",   APP_VERSION

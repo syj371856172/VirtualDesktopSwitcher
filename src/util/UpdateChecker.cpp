@@ -26,7 +26,7 @@ bool DownloadFile(const std::wstring &url, const std::wstring &dest) {
 
 void ShowDownloadFailedDialog(HWND parent) {
     if (MessageBoxW(parent, Lang::Get(L"Download.FailedMsg"), Lang::Get(L"Download.FailedTitle"), MB_YESNO | MB_ICONERROR) == IDYES) {
-        ShellExecuteW(parent, L"open", L"https://github.com/choyy/VirtualDesktopSwitcher/releases", nullptr, nullptr, SW_SHOW);
+        ShellExecuteW(parent, L"open", L"https://github.com/syj371856172/VirtualDesktopSwitcher/releases", nullptr, nullptr, SW_SHOW);
     }
 }
 
@@ -88,7 +88,7 @@ bool UpdateChecker::CheckForNewerVersion() {
     if (GetTempPathW(static_cast<DWORD>(buf.size()), buf.data()) == 0) { return false; }
 
     std::wstring dest = std::wstring(buf.data()) + L"vds_version.json";
-    if (!DownloadFile(L"https://api.github.com/repos/choyy/VirtualDesktopSwitcher/releases/latest", dest)) {
+    if (!DownloadFile(L"https://api.github.com/repos/syj371856172/VirtualDesktopSwitcher/releases/latest", dest)) {
         return false;
     }
 
@@ -106,7 +106,7 @@ void UpdateChecker::DownloadUpdate(HWND parent) {
 
     std::wstring dest = std::wstring(userProfile.data()) + L"\\Desktop\\VirtualDesktopSwitcher.exe";
 
-    if (DownloadFile(L"https://github.com/choyy/VirtualDesktopSwitcher/releases/latest/download/VirtualDesktopSwitcher.exe", dest)) {
+    if (DownloadFile(L"https://github.com/syj371856172/VirtualDesktopSwitcher/releases/latest/download/VirtualDesktopSwitcher.exe", dest)) {
         MessageBoxW(parent, (std::wstring(Lang::Get(L"Update.DownloadedMsg")) + dest).c_str(), Lang::Get(L"Update.DownloadedTitle"), MB_OK | MB_ICONINFORMATION);
     } else {
         ShowDownloadFailedDialog(parent);

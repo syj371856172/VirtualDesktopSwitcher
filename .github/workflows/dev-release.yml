@@ -28,12 +28,19 @@ jobs:
           $date = Get-Date -Format "yyyyMMdd"
           Move-Item build\windows\x86\release\VirtualDesktopSwitcher.exe "VirtualDesktopSwitcher-dev+${date}-${shortSha}.exe"
 
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VirtualDesktopSwitcher-exe
+          path: VirtualDesktopSwitcher-dev*.exe
+
       - name: Upload to Latest Release
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = gh release list --limit 1 --json tagName --jq '.[0].tagName'
+          if (-not $tag) { Write-Host "No release found; skipping release upload"; exit 0 }
           gh release view "$tag" --json assets --jq '.assets[].name' | Select-String "VirtualDesktopSwitcher-dev" | ForEach-Object {
             gh release delete-asset "$tag" $_ --yes
           }

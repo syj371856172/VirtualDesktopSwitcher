@@ -2,16 +2,21 @@
   <img src="res/icon.png" alt="icon" width="80">
 </p>
 
-<h1 align="center">Windows 10/11 虚拟桌面切换和指示工具</h1>
+<h1 align="center">Windows 10/11 虚拟桌面切换和指示工具（RDP / 22H2 增强版）</h1>
 
 <p align="center">
   <a href="README_en.md">English</a> | <b>中文</b>
 </p>
 
-> 适用于 Windows 10/11 的虚拟桌面快速切换工具，通过 `Alt + 1~9` 直达指定桌面，并配有可自定义的桌面状态指示器。
+> 适用于 Windows 10/11 的虚拟桌面快速切换工具，通过 `Alt + 1~9` 直达指定桌面，并配有可自定义的桌面状态指示器。本仓库基于 [choyy/VirtualDesktopSwitcher](https://github.com/choyy/VirtualDesktopSwitcher) 延续开发，新增 **Windows 11 22H2 兼容** 与 **RDP 远程桌面全屏热键支持**。
 
 ![预览](assets/demo.gif)
 ![预览](assets/demo2.gif)
+
+## 🆕 本仓库增强内容
+
+- **Windows 11 22H2 / 23H2 兼容**：适配 Build 22621~22631 的虚拟桌面 COM 接口 `B2F925B9-5A0F-4D2E-9F4D-2B1507593C10`（新增 vtable 槽位与保留参数），并为现代 `IVirtualDesktop` 使用对应 IID；保留 Windows 10 与 Win11 24H2 classic 路径的回退兼容
+- **RDP 全屏热键可用**：`mstsc` 全屏时 `TscShellContainerClass` 会接管低级键盘钩子。本版本监听前台窗口变化，检测到远程桌面全屏时自动重排本程序钩子并周期保护，使 `Alt + 1~9`、``Alt + ` ``、`Alt + D` 仍然操作**本机**虚拟桌面
 
 ## ✨ 功能特性
 
@@ -28,11 +33,7 @@
 ## 📦 安装
 
 - Github Release
-  从 [Releases](https://github.com/choyy/VirtualDesktopSwitcher/releases) 页面下载最新的 [VirtualDesktopSwitcher.exe](https://api.github.com/repos/choyy/VirtualDesktopSwitcher/releases/latest)，放在任何位置，双击运行即可。
-- 使用`winget`安装
-  ```bash
-  winget install Chooyy.VirtualDesktopSwitcher
-  ```
+  从 [Releases](https://github.com/syj371856172/VirtualDesktopSwitcher/releases) 页面下载最新的 [VirtualDesktopSwitcher.exe](https://github.com/syj371856172/VirtualDesktopSwitcher/releases/latest/download/VirtualDesktopSwitcher.exe)，放在任何位置，双击运行即可。
 
 如需从源码编译，请参考下方 [编译](#-从源码编译) 部分。
 
@@ -53,6 +54,7 @@
 - 双击托盘图标快速**切换指示器显示/隐藏**
 - 按住 **Ctrl** 并左键点击指示器符号，切换到指定虚拟桌面；按住 Ctrl 时指示器不穿透，未按住时点击穿透到下层窗口
 - 按住 Ctrl + 鼠标滚轮调整指示器大小，按住 **Ctrl** 并左键拖动指示器，可移动其位置
+- **在 RDP 全屏中使用**：远程桌面全屏时本程序快捷键仍然优先操作本机虚拟桌面；如需把按键发送给远程会话，请先退出全屏（如 `Ctrl + Alt + Break`）
 
 ## 📝 INI 配置
 
@@ -162,4 +164,6 @@ xmake project -k vsxmake
 
 ## 🤝 致谢
 
-本项目的桌面指示器部分移植自 [vladelaina](https://github.com/vladelaina) 的开源项目 [Catime](https://github.com/vladelaina/Catime)，感谢原作者的优秀作品!
+本项目基于 [choyy/VirtualDesktopSwitcher](https://github.com/choyy/VirtualDesktopSwitcher)（MIT License）延续开发，感谢原作者 [choyy](https://github.com/choyy) 的优秀作品。本仓库新增了 Windows 11 22H2/23H2 适配和 RDP 全屏热键支持，原项目版权与 MIT 协议保持不变。
+
+桌面指示器部分移植自 [vladelaina](https://github.com/vladelaina) 的开源项目 [Catime](https://github.com/vladelaina/Catime)，感谢原作者的优秀作品!

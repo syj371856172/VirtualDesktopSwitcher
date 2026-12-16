@@ -2,16 +2,21 @@
   <img src="res/icon.png" alt="icon" width="80">
 </p>
 
-<h1 align="center">Windows 10/11 Virtual Desktop Switcher & Indicator</h1>
+<h1 align="center">Windows 10/11 Virtual Desktop Switcher & Indicator (RDP / 22H2 Enhanced Fork)</h1>
 
 <p align="center">
   <b>English</b> | <a href="README.md">中文</a>
 </p>
 
-> A lightweight virtual desktop quick-switching tool for Windows 10/11. Jump to any desktop instantly with `Alt + 1~9`, with a customizable on-screen desktop status indicator.
+> A lightweight virtual desktop quick-switching tool for Windows 10/11. Jump to any desktop instantly with `Alt + 1~9`, with a customizable on-screen desktop status indicator. This fork continues development from [choyy/VirtualDesktopSwitcher](https://github.com/choyy/VirtualDesktopSwitcher) and adds **Windows 11 22H2 compatibility** plus **hotkeys that keep working while an RDP session is fullscreen**.
 
 ![Preview](assets/demo.gif)
 ![Preview](assets/demo2.gif)
+
+## 🆕 What's new in this fork
+
+- **Windows 11 22H2 / 23H2 support**: Uses the newer virtual desktop COM interface `B2F925B9-5A0F-4D2E-9F4D-2B1507593C10` introduced in Build 22621–22631 (extra vtable slots and reserved parameters), with the matching modern `IVirtualDesktop` IID; retains the Windows 10 and Win11 24H2 classic fallback paths.
+- **RDP fullscreen hotkeys**: When `mstsc` is fullscreen, `TscShellContainerClass` takes over the low-level keyboard hook. This fork watches foreground window changes, detects the RDP fullscreen client, and re-registers its own hook with periodic protection so `Alt + 1~9`, ``Alt + ` `` and `Alt + D` still control the **local** virtual desktops.
 
 ## ✨ Features
 
@@ -28,11 +33,7 @@
 ## 📦 Installation
 
 - **GitHub Release**
-  Download the latest [VirtualDesktopSwitcher.exe](https://api.github.com/repos/choyy/VirtualDesktopSwitcher/releases/latest) from the [Releases](https://github.com/choyy/VirtualDesktopSwitcher/releases) page, place it anywhere, and double-click to run.
-- **Using `winget`**
-  ```bash
-  winget install Chooyy.VirtualDesktopSwitcher
-  ```
+  Download the latest [VirtualDesktopSwitcher.exe](https://github.com/syj371856172/VirtualDesktopSwitcher/releases/latest/download/VirtualDesktopSwitcher.exe) from the [Releases](https://github.com/syj371856172/VirtualDesktopSwitcher/releases) page, place it anywhere, and double-click to run.
 
 To build from source, see [Building from Source](#building-from-source) below.
 
@@ -53,6 +54,7 @@ To build from source, see [Building from Source](#building-from-source) below.
 - Double-click the tray icon to quickly **show/hide the indicator**
 - Hold **Ctrl** and left-click an indicator symbol to switch to that virtual desktop; the indicator does not pass clicks through while Ctrl is held, and clicks pass through when it is not held
 - hold down Ctrl and mouse wheel to adjust the indicator symbol size. Hold **Ctrl** and left-drag the indicator to move it 
+- **While using RDP fullscreen**: hotkeys still control the local virtual desktops first; exit fullscreen (e.g. `Ctrl + Alt + Break`) if you need to send those keys to the remote session. 
 
 ## 📝 INI Configuration
 
@@ -161,5 +163,7 @@ Change the dropdown to **"On all desktops"** to see window icons from other virt
 </details>
 
 ## 🤝 Acknowledgments
+
+This fork is based on [choyy/VirtualDesktopSwitcher](https://github.com/choyy/VirtualDesktopSwitcher) (MIT License). Thanks to the original author [choyy](https://github.com/choyy) for the excellent work. This fork adds Windows 11 22H2/23H2 compatibility and RDP fullscreen hotkey support while preserving the original copyright and MIT license.
 
 The desktop indicator component is ported from [vladelaina](https://github.com/vladelaina)'s open-source project [Catime](https://github.com/vladelaina/Catime). Thanks to the original author for the excellent work!
